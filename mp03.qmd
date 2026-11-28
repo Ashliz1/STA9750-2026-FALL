@@ -1,5 +1,692 @@
 ---
-title: "Mini-Project Placeholder"
+title: "A Taste of Ecuador on Junction Boulevard"
+subtitle: "Where My People At? · STA 9750 Mini-Project 03"
+author: "Ashley Gomez"
+editor:
+    mode: source
+format:
+    html:
+        code-fold: true
 ---
+```{=html}
+<style>
+body {
+  background-color: #fff9ed;
+  color: #243047;
+}
+h1, h2, h3 {
+  color: #12336b;
+}
+#title-block-header h1 {
+  border-bottom: 4px solid #f4c430;
+  padding-bottom: 0.35em;
+}
+#quarto-header {
+  display: none;
+}
+</style>
+```
 
-This is a placeholder for STA9750 Mini-Project 3. Check back soon for more!
+## Under the 7 train 
+
+![Junction Boulevard station in Queens. Photo by Jeremiah Cox.](images/junction-blvd.jpeg){width=85%}
+
+When people think about Jackson Heights, they often say how diverse a neighborhood it can be, but the Jackson Heights I know best is under the 7 train. I grew up in Jackson Heights, and growing up, I always remember seeing 3/4 Ecuadorian food trucks at a time on this one little corner near the Junction Boulevard stop. The women selling food would call out to people walking by, “¿Qué va a llevar, mi reina?” Sometimes they’d even offer you a little piece of meat to try. But since the pandemic, I’ve noticed more vendors along Roosevelt Avenue, some selling food from trucks, stands, and others using those little laundry carts.
+
+I started noticing more Ecuadorian businesses near home, which surprised me because I don’t remember seeing as many growing up. In the past few years, though, I can pinpoint 4 Ecuadorian businesses on a single block of 37th Ave, 2 restaurants, a bakery, and a store that sells imported Ecuadorian products. My family is Ecuadorian, and seeing more businesses open up made me curious about something I’d never looked up before. How many people of Ecuadorian origin live in Jackson Heights, and how does that compare with the surrounding neighborhoods?
+
+### The Food Carts on Warren Street
+
+![Diners under a red canopy beside a food truck in Queens.](images/queens-food-truck.jpeg){width=75%}
+
+If you get off the 7 at Junction Blvd and walk down towards Warren Street, you'll see exactly what I'm talking about. That's the stretch I think of when I think of Ecuadorian street food in my area. There's hornado, llapingachos, and humitas on display, and you can get a cup of morocho (it's a sweet corn drink). If you keep on down Roosevelt Ave, you'll pass a number of vendors selling food from other parts of Latin America as well. That's the corner I'd take you to if you asked me where to go to get some Ecuadorian food.
+
+## Data Acquisition and Preparation
+
+### U.S. Metro Population Data
+```{r}
+library(tidyverse)
+library(tidycensus)
+
+dir.create("data/mp03", recursive = TRUE, showWarnings = FALSE)
+metro_file <- "data/mp03/acs2024_ecuadorian_cbsa.rds"
+
+if (!file.exists(metro_file)) {
+  metro_acs <- get_acs(
+    geography = "cbsa",
+    variables = c(
+      total_population = "B01003_001",
+      ecuadorian_population = "B03001_021"
+    ),
+    year = 2024,
+    survey = "acs5"
+  )
+
+  saveRDS(metro_acs, metro_file)
+}
+
+metro_population <- readRDS(metro_file) |>
+  select(-moe) |>
+  pivot_wider(names_from = variable, values_from = estimate)
+
+head(metro_population)
+```
+	### NYC Census Tract Data
+```{r}
+nyc_tract_file <- "data/mp03/acs2024_ecuadorian_nyc_tracts.rds"
+
+if (!file.exists(nyc_tract_file)) {
+  nyc_tract_acs <- get_acs(
+    geography = "tract",
+    variables = c(
+      total_population = "B01003_001",
+      ecuadorian_population = "B03001_021"
+    ),
+    state = "NY",
+    county = c("Bronx", "Kings", "New York", "Queens", "Richmond"),
+    year = 2024,
+    survey = "acs5",
+    geometry = TRUE,
+    output = "wide"
+  )
+
+  saveRDS(nyc_tract_acs, nyc_tract_file)
+}
+
+nyc_tract_population <- readRDS(nyc_tract_file) |>
+  rename(
+    total_population = total_populationE,
+    ecuadorian_population = ecuadorian_populationE
+  )
+
+head(nyc_tract_population)
+```
+	### NYC Neighborhood Boundaries
+```{r}
+load_nyc_nta <- function() {
+  data_dir <- "data/mp03"
+  zip_file <- file.path(data_dir, "nyc_nta.zip")
+  nta_dir <- file.path(data_dir, "nyc_nta")
+  shp_file <- file.path(nta_dir, "nynta2020_26d", "nynta2020.shp")
+  nta_url <- paste0(
+    "https://s-media.nyc.gov/agencies/dcp/assets/files/zip/data-tools/bytes/",
+    "neighborhood-tabulation-areas/nynta2020_26d.zip"
+  )
+
+  dir.create(data_dir, recursive = TRUE, showWarnings = FALSE)
+
+  if (!file.exists(zip_file)) {
+    download.file(nta_url, destfile = zip_file, mode = "wb")
+  }
+
+  if (!file.exists(shp_file)) {
+    unzip(zip_file, exdir = nta_dir)
+  }
+
+  sf::st_read(shp_file, quiet = TRUE) |>
+    select(NTA2020, NTAName, BoroName)
+}
+
+nyc_nta <- load_nyc_nta()
+```
+
+	### Matching Tracts to Neighborhoods 
+```{r}
+nyc_tracts_with_nta <- nyc_tract_population |>
+  sf::st_transform(sf::st_crs(nyc_nta)) |>
+  sf::st_join(nyc_nta, largest = TRUE)
+
+nta_totals <- nyc_tracts_with_nta |>
+  sf::st_drop_geometry() |>
+  filter(!is.na(NTA2020)) |>
+  group_by(NTA2020) |>
+  summarize(
+    total_population = sum(total_population),
+    ecuadorian_population = sum(ecuadorian_population),
+    .groups = "drop"
+  )
+
+nyc_nta_population <- nyc_nta |>
+  left_join(nta_totals, by = "NTA2020")
+
+nyc_nta_population |>
+  sf::st_drop_geometry() |>
+  filter(BoroName == "Queens", str_detect(NTAName, "Jackson Heights|Corona")) |>
+  select(NTAName, total_population, ecuadorian_population)
+```
+	### NYC Building and Land Use Data
+
+```{r}
+load_pluto <- function() {
+  pluto_file <- "data/mp03/pluto.csv"
+
+  column_types <- cols(
+    bbl = col_character(),
+    bct2020 = col_character(),
+    landuse = col_character(),
+    .default = col_double()
+  )
+
+  if (!file.exists(pluto_file)) {
+    pluto_url <- "https://data.cityofnewyork.us/resource/64uk-42ks.csv"
+    page_size <- 50000
+    offset <- 0
+    pages <- list()
+
+    repeat {
+      page_url <- paste0(
+        pluto_url,
+        "?$select=bbl,bct2020,landuse,unitsres,resarea,officearea,numfloors",
+        "&$order=bbl,:id",
+        "&$limit=", page_size,
+        "&$offset=", format(offset, scientific = FALSE, trim = TRUE)
+      )
+
+      page <- read_csv(page_url, col_types = column_types)
+
+      if (nrow(page) > 0) {
+        pages[[length(pages) + 1]] <- page
+      }
+
+      if (nrow(page) < page_size) {
+        break
+      }
+
+      offset <- offset + page_size
+    }
+
+    pluto_data <- bind_rows(pages)
+    write_csv(pluto_data, pluto_file)
+  }
+
+  read_csv(pluto_file, col_types = column_types)
+}
+
+pluto <- load_pluto()
+nrow(pluto)
+```
+## Exploratory Analysis
+###  Office Space by Tract
+```{r}
+office_by_tract <- pluto |>
+  filter(!is.na(bct2020)) |>
+  group_by(bct2020) |>
+  summarize(
+    office_sq_ft = sum(officearea, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  arrange(desc(office_sq_ft))
+
+slice_head(office_by_tract, n = 1)
+```
+### Housing Units by Neighborhood
+```{r}
+tract_to_nta <- nyc_tracts_with_nta |>
+  sf::st_drop_geometry() |>
+  filter(!is.na(NTA2020)) |>
+  mutate(
+    borough_code = recode(
+      substr(GEOID, 3, 5),
+      "061" = "1",
+      "005" = "2",
+      "047" = "3",
+      "081" = "4",
+      "085" = "5"
+    ),
+    bct2020 = paste0(borough_code, substr(GEOID, 6, 11))
+  ) |>
+  select(bct2020, NTA2020, NTAName, total_population)
+
+housing_by_nta <- pluto |>
+  filter(!is.na(bct2020)) |>
+  group_by(bct2020) |>
+  summarize(residential_units = sum(unitsres, na.rm = TRUE),
+            .groups = "drop") |>
+  inner_join(tract_to_nta, by = "bct2020") |>
+  group_by(NTA2020, NTAName) |>
+  summarize(residential_units = sum(residential_units),
+            .groups = "drop") |>
+  arrange(desc(residential_units))
+
+slice_head(housing_by_nta, n = 1)
+```
+### Population Relative to Housing
+```{r}
+housing_by_tract <- pluto |>
+  filter(!is.na(bct2020)) |>
+  group_by(bct2020) |>
+  summarize(
+    residential_sq_ft = sum(resarea, na.rm = TRUE),
+    residential_units = sum(unitsres, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+tract_density <- tract_to_nta |>
+  inner_join(housing_by_tract, by = "bct2020") |>
+  mutate(
+    people_per_sq_ft = if_else(
+      residential_sq_ft > 0,
+      total_population / residential_sq_ft,
+      NA_real_
+    ),
+    people_per_unit = if_else(
+      residential_units > 0,
+      total_population / residential_units,
+      NA_real_
+    )
+  )
+tract_density |>
+  slice_max(people_per_sq_ft, n = 1, na_rm = TRUE) |>
+  select(bct2020, NTAName, people_per_sq_ft)
+
+tract_density |>
+  slice_max(people_per_unit, n = 1, na_rm = TRUE) |>
+  select(bct2020, NTAName, people_per_unit)
+```
+### Top Five Metro Areas by Ecuadorian Share
+```{r}
+top_ecuadorian_metros <- metro_population |>
+  filter(
+    str_ends(NAME, "Metro Area"),
+    GEOID != "35620",
+    total_population > 0
+  ) |>
+  mutate(ecuadorian_pct = 100 * ecuadorian_population / total_population) |>
+  slice_max(ecuadorian_pct, n = 5, with_ties = FALSE)
+
+top_ecuadorian_metros |>
+  select(NAME, total_population, ecuadorian_population, ecuadorian_pct)
+```
+### A Closer Look at Trenton–Princeton
+```{r}
+mercer_file <- "data/mp03/acs2024_ecuadorian_mercer_municipalities.rds"
+
+if (!file.exists(mercer_file)) {
+  mercer_acs <- get_acs(
+    geography = "county subdivision",
+    state = "NJ",
+    county = "Mercer",
+    variables = c(
+      total_population = "B01003_001",
+      ecuadorian_population = "B03001_021"
+    ),
+    year = 2024,
+    survey = "acs5"
+  )
+
+  saveRDS(mercer_acs, mercer_file)
+}
+
+mercer_population <- readRDS(mercer_file) |>
+  select(-moe) |>
+  pivot_wider(names_from = variable, values_from = estimate) |>
+  filter(total_population > 0) |>
+  mutate(
+    municipality = str_remove(NAME, ", Mercer County, New Jersey$"),
+    ecuadorian_pct = 100 * ecuadorian_population / total_population
+  ) |>
+  arrange(desc(ecuadorian_population))
+
+mercer_population |>
+  select(municipality, ecuadorian_population, ecuadorian_pct)
+```
+### Share of the U.S. Ecuadorian-Origin Population
+```{r}
+us_file <- "data/mp03/acs2024_ecuadorian_us.rds"
+
+if (!file.exists(us_file)) {
+  us_acs <- get_acs(
+    geography = "us",
+    variables = c(ecuadorian_population = "B03001_021"),
+    year = 2024,
+    survey = "acs5"
+  )
+
+  saveRDS(us_acs, us_file)
+}
+
+us_ecuadorian_total <- readRDS(us_file) |>
+  pull(estimate)
+
+nyc_and_other_metros <- metro_population |>
+  filter(GEOID %in% c("35620", top_ecuadorian_metros$GEOID)) |>
+  mutate(
+    percent_of_us_total = 100 * ecuadorian_population / us_ecuadorian_total
+  ) |>
+  arrange(desc(percent_of_us_total))
+
+nyc_and_other_metros |>
+  select(NAME, ecuadorian_population, percent_of_us_total)
+```
+```{r}
+tract_density |>
+  ggplot(aes(x = residential_units, y = total_population)) +
+  geom_point(alpha = 0.3, color = "#12336B") +
+geom_smooth(method = "loess", formula = y ~ x, se = FALSE,
+            color = "#C62828", linewidth = 1) +
+  scale_x_continuous(labels = scales::label_comma()) +
+  scale_y_continuous(labels = scales::label_comma()) +
+  labs(
+    title = "Housing units and population across NYC census tracts",
+    x = "Residential units",
+    y = "Estimated residents",
+    caption = "Sources: NYC PLUTO and the 2020–2024 American Community Survey"
+  ) +
+  theme_minimal()
+```
+```{r}
+building_height_by_nta <- pluto |>
+  # Correct the floor count for the four-story building at 1454 39th Street.
+  mutate(
+    numfloors = if_else(
+      str_remove(bbl, "\\.0+$") == "3053460017",
+      4,
+      numfloors,
+      missing = numfloors
+    )
+  ) |>
+  filter(!is.na(bct2020), numfloors > 0) |>
+  inner_join(tract_to_nta, by = "bct2020") |>
+  group_by(NTA2020, NTAName) |>
+  summarize(
+    tallest_floor_count = max(numfloors),
+    .groups = "drop"
+  )
+
+building_height_by_nta |>
+  slice_max(tallest_floor_count, n = 5) |>
+  select(Neighborhood = NTAName, Floors = tallest_floor_count) |>
+  knitr::kable(
+    caption = "NYC neighborhoods with the tallest buildings by floor count"
+  )
+```
+### Mapping NYC Population Density
+```{r}
+nyc_nta_density <- nyc_nta_population |>
+  mutate(
+    area_sq_mi = as.numeric(units::set_units(sf::st_area(geometry), "mi^2")),
+    residents_per_sq_mi = total_population / na_if(area_sq_mi, 0)
+  )
+
+nyc_nta_density |>
+  ggplot() +
+  geom_sf(aes(fill = residents_per_sq_mi), color = "white", linewidth = 0.1) +
+  scale_fill_gradient(
+  low = "#eef4ff",
+  high = "#12336b",
+    name = "Residents per\nsquare mile",
+    labels = scales::label_comma(),
+    na.value = "gray85"
+  ) +
+  labs(
+    title = "Population density across NYC neighborhoods",
+    caption = "Sources: 2020–2024 American Community Survey and NYC Planning"
+  ) +
+  theme_void()
+```
+### Residents in Primarily Commercial Areas
+```{r}
+commercial_tracts <- pluto |>
+  filter(!is.na(bct2020), !is.na(landuse)) |>
+  mutate(commercial_lot = landuse %in% c("05", "5")) |>
+  group_by(bct2020) |>
+  summarize(
+    commercial_share = mean(commercial_lot),
+    .groups = "drop"
+  ) |>
+  filter(commercial_share > 0.50) |>
+  inner_join(tract_to_nta, by = "bct2020")
+
+commercial_area_summary <- commercial_tracts |>
+  summarize(
+    qualifying_tracts = n(),
+    estimated_residents = sum(total_population, na.rm = TRUE)
+  )
+
+commercial_area_summary
+```
+Using a cutoff of more than 50% commercial lots, I identified `r commercial_area_summary$qualifying_tracts` NYC census tracts where an estimated `r scales::comma(commercial_area_summary$estimated_residents)` people live.
+
+## Where the Community Lives in Queens
+
+I started off with the question I had about my own neighborhood. How many people of Ecuadorian origin live in Jackson Heights? The 2020–2024 ACS estimates put that number at around 11,700 (12.5% of the neighborhood). An interesting thing was how different the numbers were in the surrounding neighborhoods. Corona had the largest Ecuadorian-origin population among the four I looked at (approx. 15,938). In North Corona, though, the proportion of Ecuadorian origin was the highest of the four. In Elmhurst, it was 1 in 10. I was initially just curious about Jackson Heights as that’s where I grew up, but looking at the four together gave a much better picture of the Ecuadorian community around Junction Boulevard.
+
+```{r}
+junction_neighborhoods <- nyc_nta_density |>
+  sf::st_drop_geometry() |>
+  filter(BoroName == "Queens", total_population > 0) |>
+  filter(
+    NTAName %in% c("Jackson Heights", "North Corona", "Corona") |
+      str_starts(NTAName, "Elmhurst")
+  ) |>
+  mutate(ecuadorian_share = ecuadorian_population / total_population) |>
+  arrange(desc(residents_per_sq_mi))
+
+junction_neighborhoods |>
+  transmute(
+    Neighborhood = NTAName,
+    `Residents per square mile` = scales::comma(
+      residents_per_sq_mi, accuracy = 1
+    ),
+    `Residents of Ecuadorian origin` = scales::comma(ecuadorian_population),
+    `Ecuadorian share` = scales::percent(ecuadorian_share, accuracy = 0.1)
+  ) |>
+  knitr::kable(caption = "Population density and Ecuadorian origin near Junction Boulevard")
+```
+### From Ecuador to Queens
+
+I started this project as a result of the changes I'd seen since the pandemic, but the Ecuadorian community in New York goes back many years. In the late 1990s, there were already quite a few Ecuadorians in the New York metropolitan area (people from Azuay and Cañar in the southern highlands of Ecuador). The economic crisis that hit Ecuador in the early 2000s led to many more people leaving the country, with Spain and the US as the main destinations. That's why I was interested in the extent to which the Ecuadorian community in the US is still based in the New York area. 
+Sources: [Jokisch and Pribilsky (2002)](https://doi.org/10.1111/1468-2435.00206) · [Bertoli et al. (2011)](https://doi.org/10.1093/wber/lhr004)
+
+```{r}
+junction_map <- nyc_nta_population |>
+  inner_join(
+    junction_neighborhoods |>
+      select(NTA2020, ecuadorian_share),
+    by = "NTA2020"
+  )
+
+junction_map |>
+  mutate(
+    share_range = cut(
+      ecuadorian_share,
+      breaks = c(0, 0.15, 0.25, Inf),
+      labels = c("Below 15%", "15% to under 25%", "25% or more"),
+      right = FALSE
+    )
+  ) |>
+  ggplot() +
+  geom_sf(aes(fill = share_range), color = "white", linewidth = 0.6) +
+  geom_sf_label(
+  aes(label = paste0(
+    NTAName, "\n", scales::percent(ecuadorian_share, accuracy = 0.1)
+  )),
+  size = 3,
+  fill = "white"
+) +
+  scale_fill_manual(
+    name = "Ecuadorian-origin share",
+    values = c(
+      "Below 15%" = "#EBCB70",
+      "15% to under 25%" = "#12336B",
+      "25% or more" = "#C62828"
+    )
+  ) +
+  labs(
+    title = "Ecuadorian-origin residents near Junction Boulevard",
+    subtitle = "Share of residents in four Queens neighborhoods",
+    caption = "Sources: 2020–2024 American Community Survey and NYC Planning"
+  ) +
+  theme_void()
+```
+### Beyond Queens
+
+Having looked at the areas around Junction Blvd I wanted to see how New York stacked up against the rest of the country. The 2020–2024 ACS estimates that there are approximately 447,000 people of Ecuadorian origin in the New York metro area (nearly half the U.S. total). I was also quite surprised by what I found in Hightstown, NJ where 9.4% of the population is of Ecuadorian origin (very close to the 10.8% I found in Elmhurst). I started off with the food trucks at my train stop and ended up learning about Ecuadorian communities in places I’d never have thought to look.
+
+```{r}
+us_map_file <- "data/mp03/metro_map_boundaries_2024.rds"
+
+if (!file.exists(us_map_file)) {
+  metro_shapes <- tigris::core_based_statistical_areas(
+    cb = TRUE, year = 2024
+  )
+  state_shapes <- tigris::states(cb = TRUE, year = 2024) |>
+    filter(STUSPS %in% c(setdiff(state.abb, c("AK", "HI")), "DC"))
+
+  saveRDS(list(metros = metro_shapes, states = state_shapes), us_map_file)
+}
+
+us_map_shapes <- readRDS(us_map_file)
+
+metro_map_values <- metro_population |>
+  filter(
+    str_ends(NAME, "Metro Area"),
+    !str_detect(NAME, ", (AK|HI|PR) Metro Area$"),
+    total_population > 0
+  ) |>
+  transmute(
+    GEOID,
+    ecuadorian_share = ecuadorian_population / total_population
+  )
+
+us_metro_map <- us_map_shapes$metros |>
+  select(GEOID) |>
+  inner_join(metro_map_values, by = "GEOID")
+
+ggplot() +
+  geom_sf(data = us_map_shapes$states, fill = "gray95", color = "gray75",
+          linewidth = 0.2) +
+  geom_sf(data = us_metro_map, aes(fill = ecuadorian_share), color = NA) +
+  scale_fill_gradient(
+  low = "#C6D8EE",
+  high = "#12336B",
+  name = "Ecuadorian-origin\nshare",
+  labels = scales::label_percent(accuracy = 0.1)
+) +
+  coord_sf(crs = sf::st_crs(5070)) +
+  labs(
+    title = "Ecuadorian-origin residents across U.S. metro areas",
+    subtitle = "Share of residents in each metro area in the contiguous U.S.",
+    caption = "Sources: 2020–2024 American Community Survey and U.S. Census Bureau boundaries"
+  ) +
+  theme_void()
+```
+### Explore the Queens Neighborhoods
+```{r}
+library(ggiraph)
+library(patchwork)
+
+queens_comparison <- junction_map |>
+  left_join(
+    junction_neighborhoods |>
+      select(NTA2020, residents_per_sq_mi),
+    by = "NTA2020"
+  ) |>
+  mutate(
+    hover_text = paste0(
+      NTAName, "\n",
+      scales::comma(residents_per_sq_mi, accuracy = 1),
+      " residents per sq. mi.\n",
+      scales::percent(ecuadorian_share, accuracy = 0.1),
+      " of Ecuadorian origin"
+    )
+  )
+
+queens_hover_map <- queens_comparison |>
+  mutate(
+    share_range = cut(
+      ecuadorian_share,
+      breaks = c(0, 0.15, 0.25, Inf),
+      labels = c("Below 15%", "15% to under 25%", "25% or more"),
+      right = FALSE
+    )
+  ) |>
+  ggplot() +
+  geom_sf_interactive(
+    aes(fill = share_range, tooltip = hover_text, data_id = NTA2020),
+    color = "white"
+  ) +
+  scale_fill_manual(
+    name = "Ecuadorian-origin share",
+    values = c(
+      "Below 15%" = "#F4C430",
+      "15% to under 25%" = "#12336B",
+      "25% or more" = "#C62828"
+    )
+  ) +
+  labs(title = "Near Junction Boulevard") +
+  theme_void() +
+  theme(legend.position = "bottom")
+
+flag_colors <- c(
+  "Below 15%" = "#EBCB70",
+  "15% to under 25%" = "#12336B",
+  "25% or more" = "#C62828"
+)
+
+queens_comparison <- queens_comparison |>
+  mutate(
+    share_range = cut(
+      ecuadorian_share,
+      breaks = c(0, 0.15, 0.25, Inf),
+      labels = names(flag_colors),
+      right = FALSE
+    )
+  )
+
+queens_hover_map <- ggplot(queens_comparison) +
+  geom_sf_interactive(
+    aes(fill = share_range, tooltip = hover_text, data_id = NTA2020),
+    color = "white",
+    linewidth = 0.6
+  ) +
+  geom_sf_label(
+    aes(label = paste0(
+      NTAName, "\n",
+      scales::percent(ecuadorian_share, accuracy = 0.1)
+    )),
+    size = 2.7,
+    fill = "white"
+  ) +
+  scale_fill_manual(name = "Share of residents", values = flag_colors) +
+  guides(fill = guide_legend(title.position = "top")) +
+  labs(title = "Near Junction Boulevard") +
+  theme_void() +
+  theme(legend.position = "bottom")
+queens_hover_chart <- queens_comparison |>
+  sf::st_drop_geometry() |>
+  ggplot(aes(x = residents_per_sq_mi, y = ecuadorian_share)) +
+  geom_point_interactive(
+    aes(fill = share_range, tooltip = hover_text, data_id = NTA2020),
+    shape = 21,
+    color = "#222222",
+    size = 4,
+    stroke = 0.7
+  ) +
+  scale_fill_manual(values = flag_colors, guide = "none") +
+  scale_x_continuous(labels = scales::label_comma()) +
+  scale_y_continuous(labels = scales::label_percent()) +
+  labs(
+    title = "Density and Ecuadorian-origin share",
+    x = "Residents per square mile",
+    y = "Ecuadorian-origin share"
+  ) +
+  theme_minimal()
+
+girafe(
+  ggobj = queens_hover_map + queens_hover_chart,
+  width_svg = 10,
+  height_svg = 4.5,
+  options = list(opts_hover(css = "stroke: #171717; stroke-width: 2.5px;"))
+)
+```
+::: {.callout-note title="AI Usage Statement" collapse="true"}
+I used Claude to brainstorm the focus of this project, organize the sections, and find sources on Ecuadorian migration. I also used it to troubleshoot my R and Quarto code when the images weren’t loading and to refine the colors and layouts of my maps, graphs, and charts.
+:::
+------------------------------------------------------------------------
+
+This work ©2025 by Ashliz1 was initially prepared as a Mini-Project for
+STA 9750 at Baruch College. More details about this course can be found at
+[the course site](https://michael-weylandt.com/STA9750) and instructions for
+this assignment can be found at 
+[MP #03](https://michael-weylandt.com/STA9750/mini/mini03.html)
