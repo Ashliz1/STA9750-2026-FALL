@@ -1,0 +1,345 @@
+---
+title: "Socioeconomic Conditions and Emergency Room Utilization"
+subtitle: "County-level analysis, 2022–2023 | Emergency Care Bears"
+author: "Ashley Gomez"
+format:
+  html:
+    toc: true
+    code-fold: true
+    code-tools: true
+    embed-resources: true
+    fig-width: 9
+    fig-height: 5
+execute:
+  message: false
+  warning: false
+---
+
+# Introduction and research question
+
+Our group wanted to understand why emergency room utilization differs across the United States. For my part, I focused on socioeconomic conditions because counties with different income and poverty levels may also have different healthcare needs and access to care.
+
+I chose this topic because I work at The Floating Hospital, a nonprofit medical clinic where we see many patients experiencing financial hardship, homelessness, and housing insecurity. Based on my experience and conversations with patients, I wanted to better understand whether communities experiencing greater economic hardship tend to rely more on emergency room services.
+
+I first looked at income and poverty separately, then combined them because income alone does not always give a complete picture of a county's economic situation. I wanted to see whether combining both variables would make the pattern clearer. I also included age composition because counties with more older residents may have different healthcare needs.
+
+**How do county income and poverty levels relate to ER utilization across U.S. counties in 2022 and 2023, and does the pattern differ based on the percentage of residents age 65 and older?**
+
+One reason I was interested in this question is that patients who are new to the shelter system may also be new to New York City. Some have moved from other states and are unfamiliar with the healthcare resources available to them. At my clinic, we help patients obtain insurance and connect with services. From what I have seen, the cost of seeing a primary care provider without insurance and limited information about available services can make it difficult to know where to seek care. An emergency room may be a more familiar option. These experiences motivated my question, although the county data cannot tell me whether these are the reasons individual patients visited an ER.
+
+# Data sources and preparation
+
+I used the [HRSA Area Health Resources Files](https://data.hrsa.gov/topics/health-workforce/ahrf) for household income, hospital ER visits, population and population age 65 and older. I used the [Census ACS S1701 table](https://data.census.gov/table/ACSST5Y2023.S1701) and the [2022 S1701 table](https://data.census.gov/table/ACSST5Y2022.S1701) for poverty rates. The ACS estimates cover five-year periods ending in 2022 and 2023. I joined the datasets using five-digit county FIPS codes. ER rates are hospital visits divided by population, multiplied by 1,000. Age composition is the population age 65 and older divided by total population, multiplied by 100.
+
+```{r}
+library(tidyverse)
+profile_colors <- c("More Advantaged" = "#C6D5C5", "Mixed" = "#BDD4DF", "More Disadvantaged" = "#D7AAA9")
+age_colors <- c("Above Median % Age 65+" = "#D7AAA9", "Below Median % Age 65+" = "#A8C8D7")
+# Use original source files when available; retain the submitted snapshot otherwise.
+# Retrieve a county-level ACS measure from a local export or the Census API.
+# Supply a different variable or directory to reuse this for other ACS measures.
+get_poverty <- function(year, variable = "S1701_C03_001E", directory = ".") {
+  filename <- file.path(directory, paste0("ACSST5Y", year, ".S1701-Data.csv"))
+  if (file.exists(filename)) {
+    raw <- read_csv(filename, col_types = cols(.default = col_character())) |>
+      filter(str_detect(GEO_ID, "[0-9]{5}$"))
+    result <- transmute(raw, county_fips = str_sub(GEO_ID, -5),
+                        poverty = as.numeric(.data[[variable]]))
+  } else {
+    url <- paste0("https://api.census.gov/data/", year,
+      "/acs/acs5/subject?get=NAME,", variable, "&for=county:*&in=state:*")
+    key <- Sys.getenv("CENSUS_API_KEY")
+    if (nzchar(key)) url <- paste0(url, "&key=", URLencode(key, reserved = TRUE))
+    raw <- jsonlite::fromJSON(url)
+    result <- tibble(county_fips = paste0(raw[-1, 3], raw[-1, 4]),
+                     poverty = as.numeric(raw[-1, 2]))
+  }
+  stopifnot(!anyDuplicated(result$county_fips))
+  names(result)[2] <- paste0("poverty_rate_", year)
+  result
+}
+
+snapshot <- "ashley_final_2022_2023_income_poverty_er.csv"
+# Rebuild the merged data from explicitly supplied source paths.
+rebuild <- function(workbook = "AHRF.xlsx", sheet = "AHRF2025",
+                    cleaned = "ashley_hrsa_clean_2022_2023.csv", acs_directory = ".") {
+  if (file.exists(workbook)) {
+    raw <- readxl::read_excel(workbook, sheet = sheet) |>
+      transmute(county_fips = str_pad(as.character(fips_st_cnty), 5, pad = "0"),
+        state = st_name_abbrev, county = cnty_name,
+        income_2022 = medn_hhi_saipe_22, income_2023 = medn_hhi_saipe_23,
+        er_visits_2022 = stgh_ed_vists_22, er_visits_2023 = stgh_ed_vists_23,
+        population_2022 = popn_22, population_2023 = popn_23,
+        age65_2022 = popn_est_ge65_22, age65_2023 = popn_est_ge65_23) |>
+      mutate(across(-c(county_fips, state, county), as.numeric)) |>
+      mutate(er_rate_2022 = er_visits_2022 / population_2022 * 1000,
+        er_rate_2023 = er_visits_2023 / population_2023 * 1000,
+        pct_age65_2022 = age65_2022 / population_2022 * 100,
+        pct_age65_2023 = age65_2023 / population_2023 * 100)
+  } else {
+    raw <- read_csv(cleaned, col_types = cols(county_fips = col_character())) |>
+      mutate(county_fips = str_pad(county_fips, 5, pad = "0"))
+  }
+  print(knitr::kable(raw |> summarize(rows = n(), duplicate_ids = sum(duplicated(county_fips)), missing_ids = sum(is.na(county_fips)))))
+  stopifnot(!anyDuplicated(raw$county_fips), !anyNA(raw$county_fips))
+  p22 <- get_poverty(2022, directory = acs_directory)
+  p23 <- get_poverty(2023, directory = acs_directory)
+  print(knitr::kable(tibble(year = c(2022, 2023), unmatched = c(nrow(anti_join(raw, p22, by = "county_fips")), nrow(anti_join(raw, p23, by = "county_fips"))))))
+  raw |> left_join(p22, by = "county_fips") |> left_join(p23, by = "county_fips")
+}
+
+# Set REBUILD_ER_DATA=true to require rebuilding rather than using the snapshot.
+force_rebuild <- identical(Sys.getenv("REBUILD_ER_DATA"), "true")
+source_available <- file.exists("AHRF.xlsx") || file.exists("ashley_hrsa_clean_2022_2023.csv")
+raw_wide <- if (force_rebuild || source_available) {
+  tryCatch(rebuild(), error = function(e) {
+    if (force_rebuild || !file.exists(snapshot)) stop(e)
+    cat("Source rebuild unavailable:", conditionMessage(e), "\nUsing saved snapshot.\n")
+    read_csv(snapshot, col_types = cols(county_fips = col_character()))
+  })
+} else {
+  cat("Using saved merged snapshot; raw-source checks require the original workbook.\n")
+  read_csv(snapshot, col_types = cols(county_fips = col_character()))
+}
+raw_wide <- raw_wide |> mutate(county_fips = str_pad(county_fips, 5, pad = "0"))
+required <- c(outer(c("income", "poverty_rate", "er_rate", "pct_age65"), c(2022, 2023), paste, sep = "_"))
+stopifnot(!anyDuplicated(raw_wide$county_fips), !anyNA(raw_wide$county_fips))
+knitr::kable(tibble(variable = required,
+  missing = sapply(raw_wide[required], function(x) sum(is.na(x))),
+  nonfinite = sapply(raw_wide[required], function(x) sum(!is.finite(x) & !is.na(x)))))
+excluded <- raw_wide |> filter(if_any(all_of(required), ~ !is.finite(.x)))
+knitr::kable(excluded |> count(state, sort = TRUE), caption = "Incomplete counties by state before filtering")
+wide <- raw_wide |> filter(if_all(all_of(required), is.finite))
+knitr::kable(tibble(input_counties = nrow(raw_wide), excluded = nrow(excluded), retained = nrow(wide)))
+# Convert any compatible wide county dataset to a single-year analysis table.
+# Group cutoffs are calculated from the supplied data, not hard-coded values.
+make_year <- function(data, year, groups = 4) {
+  data |>
+    transmute(county_fips, state, county, year = year,
+      income = .data[[paste0("income_", year)]],
+      poverty = .data[[paste0("poverty_rate_", year)]],
+      er = .data[[paste0("er_rate_", year)]],
+      age65 = .data[[paste0("pct_age65_", year)]]) |>
+    filter(if_all(c(income, poverty, er, age65), is.finite)) |>
+    mutate(income_group = ntile(income, groups), poverty_group = ntile(poverty, groups),
+      socioeconomic_group = factor(case_when(
+        income < median(income) & poverty >= median(poverty) ~ "More Disadvantaged",
+        income >= median(income) & poverty < median(poverty) ~ "More Advantaged",
+        TRUE ~ "Mixed"), levels = c("More Advantaged", "Mixed", "More Disadvantaged")),
+      age_group = if_else(age65 < median(age65), "Below Median % Age 65+", "Above Median % Age 65+"))
+}
+years <- c(2022, 2023)
+d <- map_dfr(years, ~ make_year(wide, .x))
+knitr::kable(d |> group_by(year) |> summarize(counties = n(), median_income = median(income), median_poverty = median(poverty), median_er = median(er), median_age65 = median(age65)), digits = 1)
+```
+
+I initially explored the source files in Excel and R. The code above reconstructs the joins and calculations when the source files are available; otherwise it uses the saved merged dataset. I kept complete county records for both years and used medians because some ER rates were extremely high. Each county receives equal weight, rather than weighting by population. The following checks show unusual values and the highest recorded rates; they are not automatically deleted.
+
+```{r}
+knitr::kable(d |> group_by(year) |> summarize(zero_er = sum(er == 0), negative_er = sum(er < 0), zero_age = sum(age65 == 0), invalid_age = sum(age65 < 0 | age65 > 100), invalid_poverty = sum(poverty < 0 | poverty > 100)))
+knitr::kable(d |> filter(age65 == 0) |> select(year, county, state, age65, er))
+knitr::kable(d |> group_by(year) |> slice_max(er, n = 5, with_ties = FALSE) |> select(year, county, state, er), digits = 1)
+```
+
+The most time-consuming part of my project was finding the right dataset and identifying the variables I actually needed. The original HRSA file contained thousands of columns, many of which were unrelated to my question. I initially removed unnecessary columns in Excel before continuing in R. Looking back, selecting the variables directly in R would have saved time and made my steps easier to reproduce. The preparation code in this report reflects that improvement. Joining the poverty data also required attention to county identifiers, particularly when working with the 2023 file. Keeping leading zeros in the FIPS codes was important because otherwise records could fail to match.
+
+I chose to use rates rather than total visits because counties differ greatly in population. A county with a larger population could have more visits simply because it has more residents. However, the rate measures visits recorded at hospitals in a county relative to its resident population, not the percentage of residents who visited an ER. One person can have multiple visits, and patients can travel across county boundaries. This distinction is especially important when interpreting unusually high or zero rates.
+
+# Income and poverty
+
+I divided counties into four groups for income and poverty separately. In 2022, the highest-income counties had the lowest median ER rate, but the pattern was not consistent across all income groups. The poverty pattern was clearer, although it was not perfectly increasing either. I repeated these comparisons for 2023.
+
+```{r}
+# Plot median rates for any grouping column in a compatible analysis table.
+quartile_plot <- function(data, variable, label, color) {
+  s <- data |> group_by(year, quartile = .data[[variable]]) |> summarize(rate = median(er), .groups = "drop")
+  ggplot(s, aes(factor(quartile), rate)) + geom_col(fill = color, width = .7) +
+    geom_text(aes(label = round(rate, 1)), vjust = -.4, size = 3.5) + facet_wrap(~year) +
+    scale_y_continuous(expand = expansion(mult = c(0, .15))) +
+    labs(x = paste(label, "quartile (1 = lowest, 4 = highest)"), y = "Median ER visits per 1,000 residents") + theme_minimal()
+}
+quartile_plot(d, "income_group", "Income", "#D7AAA9")
+quartile_plot(d, "poverty_group", "Poverty", "#A8C8D7")
+```
+
+Using quartiles gave me a way to compare counties across the economic distribution without choosing arbitrary dollar amounts or poverty percentages. The groups are based on relative rankings within each year. I used the median ER rate because a few counties with very high rates could pull the mean upward and make the typical county harder to describe. Looking at income and poverty separately was useful as a first step, but I also wanted to understand what happens when both indicators point toward greater economic hardship.
+
+# Combined socioeconomic profiles
+
+I combined income and poverty into three groups: more advantaged (income at or above the median and poverty below the median), more disadvantaged (income below the median and poverty at or above the median), and mixed (all other counties). I used each year's own cutoffs, so counties can change groups between years.
+
+```{r}
+profile_summary <- d |> group_by(year, socioeconomic_group) |> summarize(counties = n(), median_er = median(er), .groups = "drop")
+knitr::kable(profile_summary, digits = 1)
+# Return a reusable box plot for a selected year and display percentile.
+profile_plot <- function(data, yr, colors, zoom = .99) {
+  a <- filter(data, year == yr)
+  ggplot(a, aes(socioeconomic_group, er, fill = socioeconomic_group)) +
+    geom_boxplot(width = .55, alpha = .8, outlier.alpha = .25, outlier.size = 1) +
+    stat_summary(fun = median, geom = "text", aes(label = round(after_stat(y))), vjust = -.7, size = 4) +
+    scale_fill_manual(values = colors, guide = "none") + coord_cartesian(ylim = c(0, quantile(a$er, zoom))) +
+    labs(title = paste("ER utilization by socioeconomic profile", yr), subtitle = paste0("Labels show medians; display zoomed to the ", zoom * 100, "th percentile"), x = NULL, y = "ER visits per 1,000 residents") + theme_minimal(base_size = 13)
+}
+for (yr in years) print(profile_plot(d, yr, profile_colors))
+```
+
+The box plots show the middle 50% of county rates and the median within each group. They help show variation that a bar chart alone would hide. The display is zoomed without excluding observations from the calculations.
+
+The mixed group is important because a county can have relatively high income and still have a relatively high poverty rate. Median household income does not describe the financial circumstances of every household. Combining the measures gave me a clearer way to distinguish counties where both indicators suggest disadvantage from counties where the indicators do not agree. These categories are relative to the counties in the analysis, rather than official definitions of economic disadvantage. The distributions also overlap, so a county's socioeconomic group alone cannot predict its ER rate.
+
+# Age composition
+
+I divided counties based on whether their share of residents age 65 and older was below or at/above the median for that year. This is not a comparison of individual older and younger ER patients.
+
+```{r}
+age_summary <- d |> group_by(year, socioeconomic_group, age_group) |> summarize(counties = n(), median_er = median(er), .groups = "drop")
+knitr::kable(age_summary, digits = 1)
+# Plot age-group medians from a supplied summary table.
+age_plot <- function(summary_data, yr, colors) {
+  ggplot(filter(summary_data, year == yr), aes(socioeconomic_group, median_er, fill = age_group)) +
+    geom_col(position = position_dodge(.8), width = .7) +
+    geom_text(aes(label = round(median_er, 1)), position = position_dodge(.8), vjust = -.5, size = 3.5) +
+    scale_fill_manual(values = colors) + scale_y_continuous(expand = expansion(mult = c(0, .15))) +
+    labs(title = paste("ER utilization by socioeconomic profile and age composition", yr), x = NULL, y = "Median ER visits per 1,000 residents", fill = "County share age 65+") + theme_minimal(base_size = 13) + theme(legend.position = "bottom")
+}
+for (yr in years) print(age_plot(age_summary, yr, age_colors))
+```
+
+In 2023, disadvantaged counties with a below-median share of older residents had a median rate of 436.2 visits per 1,000 residents, compared with 330.7 in disadvantaged counties with an above-median share. In advantaged counties, the corresponding rates were 318.9 and 321.7. I originally expected counties with more older residents to have higher rates because older adults may have greater healthcare needs. Instead, the difference by age composition was most noticeable in the disadvantaged group. This makes me interested in whether access to regular care or other community characteristics could help explain the pattern. The comparison is descriptive and does not establish that age modifies the relationship statistically.
+
+# Statistical inference
+
+I wanted to see how stable the difference between disadvantaged and advantaged counties was. I used a bootstrap with 2,000 resamples of counties, keeping both years together for each sampled county. Group definitions are held fixed at the original cutoffs. I calculated the difference in median ER rates for each year and the change in that difference between years.
+
+```{r}
+paired <- d |> select(county_fips, year, er, socioeconomic_group) |> pivot_wider(names_from = year, values_from = c(er, socioeconomic_group)) |> drop_na()
+gap <- function(rate, group) median(rate[group == "More Disadvantaged"]) - median(rate[group == "More Advantaged"])
+get_gaps <- function(a) {
+  g22 <- gap(a$er_2022, a$socioeconomic_group_2022)
+  g23 <- gap(a$er_2023, a$socioeconomic_group_2023)
+  c(g22, g23, g23 - g22)
+}
+# General paired-row bootstrap: supply a statistic returning a numeric vector.
+bootstrap_intervals <- function(data, statistic, labels, reps = 2000,
+                                confidence = .95, seed = 42) {
+  set.seed(seed)
+  b <- replicate(reps, statistic(data[sample.int(nrow(data), replace = TRUE), ]))
+  alpha <- (1 - confidence) / 2
+  tibble(comparison = labels, estimate = statistic(data),
+         lower = apply(b, 1, quantile, alpha),
+         upper = apply(b, 1, quantile, 1 - alpha))
+}
+ci <- bootstrap_intervals(paired, get_gaps,
+                          c("2022 gap", "2023 gap", "Change in gap"))
+knitr::kable(ci, digits = 1)
+```
+
+A positive gap means disadvantaged counties had higher median ER utilization. An interval excluding zero suggests a difference under the bootstrap assumptions. These intervals are exploratory: nearby counties may not be independent, and the data are not a random national sample. Both yearly confidence intervals exclude zero, suggesting higher median ER utilization in disadvantaged counties under these assumptions. The estimated gap decreased by 23.8 visits per 1,000 residents, with a 95% bootstrap interval from -44.4 to -2.2. Although the differences were smaller than I expected, the results still provide evidence of a difference under this method.
+
+The bootstrap helped me go beyond simply comparing the numbers shown in the graphs. By repeatedly resampling county records, I could examine how much the estimated difference varied. Keeping the two years together preserves the connection between observations from the same county. The resulting intervals provide a way to describe uncertainty rather than treating the observed differences as exact measures of a broader population. They do not account for every source of uncertainty, including geographic dependence and measurement error in the original data.
+
+# Sensitivity check
+
+I repeated the profile comparison after excluding ER rates above each year's 99th percentile to see whether the highest values were driving the results.
+
+```{r}
+sensitivity <- d |> group_by(year) |> filter(er <= quantile(er, .99)) |> group_by(year, socioeconomic_group) |> summarize(trimmed_median = median(er), .groups = "drop")
+knitr::kable(left_join(profile_summary, sensitivity, by = c("year", "socioeconomic_group")), digits = 1)
+```
+
+After removing the highest ER rates, more disadvantaged counties still had the highest median rate in both years. The medians changed slightly, but the overall pattern remained the same.
+
+I did not want to remove extreme observations from the main analysis simply because they were unusual. Some may reflect real differences in where hospitals are located or where patients receive care. The sensitivity check is a separate comparison that helps show whether the overall conclusion depends heavily on those observations. It does not establish that the excluded records are incorrect.
+
+# Interactive exploration
+
+Choose a year, economic measure, age group and chart type to explore the same county data used in the report. Quartile 1 is the lowest income or poverty group. Bars show medians; box plots show distributions, including extreme values. The export button saves the selected county records. Zero ER visits are retained because they may indicate no local hospital activity rather than no ER use by residents.
+
+```{r}
+#| results: asis
+# Browser-side dashboard: no Shiny server is needed for GitHub Pages.
+records <- d |> select(county_fips, county, state, year, er, income_group,
+  poverty_group, socioeconomic_group, age_group)
+json <- jsonlite::toJSON(records, dataframe = "rows", auto_unbox = TRUE, digits = NA)
+# Escape closing script sequences in data before embedding.
+json <- gsub("</", "<\\/", json, fixed = TRUE)
+cat('<script type="application/json" id="er-data">', json, '</script>', sep = "")
+```
+
+```{=html}
+<div id="er-dashboard" style="border:1px solid #ddd;border-radius:12px;padding:18px;background:#faf9f8;color:#333">
+<div style="display:flex;flex-wrap:wrap;gap:12px">
+<label>Year <select id="er-year"><option>2023</option><option>2022</option></select></label>
+<label>Economic measure <select id="er-factor"><option value="socioeconomic_group">Income and poverty combined</option><option value="income_group">Income quartiles</option><option value="poverty_group">Poverty quartiles</option></select></label>
+<label>Age composition <select id="er-age"><option value="all">All counties</option><option value="compare">Compare both age groups</option><option>Below Median % Age 65+</option><option>Above Median % Age 65+</option></select></label>
+<label>Chart <select id="er-type"><option value="bar">Median bar chart</option><option value="box">Box plot</option></select></label>
+</div>
+<p id="er-count" aria-live="polite"></p>
+<div id="er-plot" style="width:100%;min-height:380px"></div>
+<p><small>Hover over marks for details. Box plots use the full range of rates; use the toolbar to zoom.</small></p>
+<button id="er-export" type="button">Export selected county data (CSV)</button>
+</div>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<script>
+(function(){
+const data=JSON.parse(document.getElementById('er-data').textContent);
+const el=id=>document.getElementById('er-'+id);
+const profiles=['More Advantaged','Mixed','More Disadvantaged'];
+const colors=['#C6D5C5','#BDD4DF','#D7AAA9','#D8C8E4'];
+const median=a=>{const b=a.slice().sort((x,y)=>x-y),n=b.length;return n%2?b[(n-1)/2]:(b[n/2-1]+b[n/2])/2;};
+function selected(){return data.filter(r=>String(r.year)===el('year').value && (['all','compare'].includes(el('age').value)||r.age_group===el('age').value));}
+function draw(){
+const rows=selected(), f=el('factor').value, box=el('type').value==='box', compare=el('age').value==='compare';
+const groups=f==='socioeconomic_group'?profiles:[1,2,3,4];
+const ages=compare?['Below Median % Age 65+','Above Median % Age 65+']:[null];
+const traces=[];
+ages.forEach((age,j)=>groups.forEach((g,i)=>{
+const subset=rows.filter(r=>String(r[f])===String(g)&&(!age||r.age_group===age));
+if(!subset.length)return;
+const label=f==='socioeconomic_group'?g:'Quartile '+g;
+const color=compare?['#A8C8D7','#D7AAA9'][j]:colors[i];
+const x=compare?label+' / '+(j===0?'Below':'Above'):label;
+const values=subset.map(r=>r.er), m=median(values);
+const detail=x+'<br>Counties: '+subset.length+'<br>Median: '+m.toFixed(1);
+traces.push(box?{type:'box',name:x,y:values,marker:{color:color},boxpoints:'outliers',text:subset.map(r=>r.county+', '+r.state),hoverinfo:'y+text+name',showlegend:false}:{type:'bar',x:[x],y:[m],marker:{color:color},text:[m.toFixed(1)],textposition:'outside',hovertext:[detail],hoverinfo:'text',showlegend:false});
+}));
+el('count').textContent=rows.length.toLocaleString()+' counties in selection';
+if(!window.Plotly){el('plot').textContent='Interactive chart requires internet access to load Plotly. Static figures are provided above.';return;}
+Plotly.react(el('plot'),traces,{title:box?'Distribution of county ER rates':'Median ER visits per 1,000 residents',yaxis:{title:'ER visits per 1,000 residents',rangemode:'tozero'},xaxis:{automargin:true,tickangle:-25},margin:{t:55,b:110,l:75,r:20},paper_bgcolor:'#faf9f8',plot_bgcolor:'#ffffff',height:460},{responsive:true,displaylogo:false});
+}
+['year','factor','age','type'].forEach(id=>el(id).addEventListener('change',draw));
+el('export').addEventListener('click',()=>{const rows=selected();const keys=Object.keys(data[0]);const quote=v=>'"'+String(v??'').replace(/"/g,'""')+'"';const csv=[keys.join(','),...rows.map(r=>keys.map(k=>quote(r[k])).join(','))].join('\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));const a=document.createElement('a');a.href=url;a.download='er_counties_'+el('year').value+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+draw();
+})();
+</script>
+```
+
+The dashboard gives readers a way to explore questions that may come up while looking at the static graphs. For example, they can compare poverty quartiles in one year and then switch to the combined socioeconomic groups or examine differences by age composition. The box plot option shows variation within groups, while the bar chart makes the medians easier to compare. The export option also allows readers to examine the selected county records themselves. I wanted the dashboard to be useful without requiring readers to run R.
+
+# Conclusion and limitations
+
+Before conducting the analysis, I expected to see a larger difference in ER utilization between more advantaged and more disadvantaged counties. More disadvantaged counties had higher median ER utilization in both years, but the difference was not as large as I initially expected. In 2022, the median was 401.1 visits per 1,000 residents in more disadvantaged counties compared with 315.6 in more advantaged counties. In 2023, these rates were 382.4 and 320.8, respectively.
+
+What surprised me about age composition was that more disadvantaged counties with a below-median percentage of residents age 65 and older had the highest median ER utilization in both years. In more advantaged counties, the rates were fairly similar regardless of age composition. This does not mean younger individuals visited the ER more often, since I looked at the age composition of counties rather than the ages of ER patients.
+
+Overall, my findings suggest that socioeconomic conditions may help explain differences in ER utilization, but they do not explain everything. Other factors, such as insurance coverage and access to primary care, may also help explain the differences our group was interested in.
+
+There are some limitations to my analysis. These results show associations rather than proving that income or poverty causes ER use. Hospitals may serve patients from outside their county, and the age measure describes residents rather than ER patients. The ACS estimates overlap across years, and I did not directly account for insurance or access to primary care. One county also had a recorded age 65+ share of zero in 2023, which may reflect a data-quality issue.
+
+## Practical implications and future research
+
+If I continued this project, I would want to focus more on the social determinants of health. My clinic has examined factors such as access to food, housing and healthcare to better understand the needs of the community it serves. My teammates' work on insurance coverage also connects to this question. I would like to investigate whether the length of time someone has experienced homelessness, or whether they recently entered a shelter, relates to their ability to establish regular healthcare. That would require individual-level information that is not available in my current county dataset.
+
+I hope findings like these can help nonprofit clinics and hospitals identify communities that may benefit from additional resources. For example, funding could support insurance enrollment assistance, patient education, more clinical staff or additional facilities. I believe healthcare should be accessible regardless of employment or income. However, this analysis alone cannot determine where funding should go or which intervention would be most effective. It can serve as a starting point for examining local needs alongside information about hospital availability, insurance, housing and primary care access.
+
+# Reproducing the data
+
+The original HRSA workbook (`AHRF.xlsx`, sheet `AHRF2025`) is available through the HRSA source linked above. The Census poverty files can be downloaded from the ACS S1701 table for each year or retrieved through the API in the preparation code. Place the source files or saved merged CSV beside this QMD. The saved snapshot provides a stable version for grading; the source rebuild can be required by setting `REBUILD_ER_DATA=true` in the R environment. If the Census API requires a key, set `CENSUS_API_KEY` locally without publishing it. The code includes reusable functions for data retrieval, yearly classification, plotting and bootstrap intervals. Each accepts its input data or settings explicitly, so the same methods can be applied to compatible datasets without rewriting the analysis. For example, `make_year(wide, 2023)` prepares a single year and `profile_plot(d, 2023, profile_colors)` recreates the corresponding box plot.
+
+
+<details>
+<summary>AI Use Disclosure</summary>
+
+I used Claude to brainstorm ideas for interactive dashboards, including Plotly. I used ChatGPT to assist with R coding, data cleaning, merging datasets using county FIPS codes, and troubleshooting errors, particularly with the 2023 data. ChatGPT also assisted with statistical methods, visualizations, reorganizing code into reusable functions, and revising the report. My research question and motivation were based on my own experience, and I reviewed and discussed the findings throughout the analysis.
+
+</details>
